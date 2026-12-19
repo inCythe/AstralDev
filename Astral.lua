@@ -4608,26 +4608,27 @@ end
 
 
 --// ---- Acrylic blur (glass backdrop behind the window) ----------------------
---// Technique adapted from MacLib: a tagged DepthOfFieldEffect turns on the near
---// blur of the 3D scene and four Glass-material wedge Parts parented to the
---// Camera are fitted to the window's screen-space rectangle, so the scene behind
---// the window is blurred/refracted like an acrylic panel. Unlike MacLib's
---// per-frame quad rebuild, the quad is only recomputed when the camera transform,
---// viewport, target rect or visibility actually changes, and the parts are
---// created once and reused. \\--
+--// A tagged DepthOfFieldEffect puts the near field of the 3D scene out of focus
+--// (FarIntensity 0, FocusDistance 51.6, InFocusRadius 50, NearIntensity 1 - the
+--// same values MacLib uses) and one Glass-material part sits ~0.8 studs in front
+--// of the camera, aligned with the camera axes and sized so its screen projection
+--// is exactly the window rectangle. Everything covered by the glass is inside the
+--// DOF near field, so the 3D scene behind the window renders blurred through the
+--// UI. One camera-aligned quad replaces MacLib's four wedge parts, and the quad
+--// is recomputed every RenderStepped from the live camera CFrame/FOV, so it never
+--// drifts when the camera moves. \--
 
-local ACRYLIC_BLUR_DEPTH = 0.95
-local ACRYLIC_BLUR_WEDGE_SIZE = 0.2
+local ACRYLIC_BLUR_DISTANCE = 0.8
+local ACRYLIC_BLUR_THICKNESS = 0.02
 
 local AcrylicBlur = {
     Enabled = true,
     Target = nil,
-    Parts = {},
-    Meshes = {},
+    Part = nil,
     DepthOfField = nil,
     Connection = nil,
-    LastSignature = nil,
-    Hidden = true,
+    Shown = false,
+    SuspendedEffects = {},
 }
 
 local function IsAcrylicTargetVisible(Target: Instance): boolean
@@ -4673,24 +4674,84 @@ local function AcquireAcrylicDepthOfField(): DepthOfFieldEffect
     return Effect
 end
 
+--// Only one DepthOfFieldEffect drives the post effect, so any DOF the game has
+--// enabled is parked while the blur is visible and restored when it hides. \--
+local function SuspendForeignDepthOfField(Own: DepthOfFieldEffect)
+    local Suspended = AcrylicBlur.SuspendedEffects
+    local function Consider(Child: Instance)
+        if Child ~= Own and Child:IsA("DepthOfFieldEffect") and Child.Enabled
+            and Child:GetAttribute("AstralBlur") ~= true
+        then
+            table.insert(Suspended, Child)
+            Child.Enabled = false
+        end
+    end
+
+    for _, Child in game:GetService("Lighting"):GetChildren() do
+        Consider(Child)
+    end
+
+    local Camera = workspace.CurrentCamera
+    if Camera then
+        for _, Child in Camera:GetChildren() do
+            Consider(Child)
+        end
+    end
+end
+
+local function RestoreForeignDepthOfField()
+    for _, Child in AcrylicBlur.SuspendedEffects do
+        if Child and Child.Parent then
+            Child.Enabled = true
+        end
+    end
+    table.clear(AcrylicBlur.SuspendedEffects)
+end
+
+local function EnsureAcrylicPart(): BasePart
+    local Part = AcrylicBlur.Part
+    if Part then
+        return Part
+    end
+
+    Part = Instance.new("Part")
+    Part.Name = "AstralBlur"
+    Part.Anchored = true
+    Part.CanCollide = false
+    Part.CanTouch = false
+    Part.CanQuery = false
+    Part.CastShadow = false
+    Part.Massless = true
+    Part.Material = Enum.Material.Glass
+    Part.Transparency = 0.98
+    Part.Color = Color3.fromRGB(255, 255, 255)
+    Part.TopSurface = Enum.SurfaceType.Smooth
+    Part.BottomSurface = Enum.SurfaceType.Smooth
+    Part.Size = Vector3.new(1, 1, ACRYLIC_BLUR_THICKNESS)
+    Part:SetAttribute("AstralBlur", true)
+
+    AcrylicBlur.Part = Part
+    return Part
+end
+
 local function HideAcrylicBlur()
-    if AcrylicBlur.Hidden then
+    if not AcrylicBlur.Shown then
         return
     end
 
-    AcrylicBlur.Hidden = true
-    AcrylicBlur.LastSignature = nil
+    AcrylicBlur.Shown = false
 
-    for _, Wedge in AcrylicBlur.Parts do
-        if Wedge.Parent then
-            Wedge.Parent = nil
-        end
+    local Part = AcrylicBlur.Part
+    if Part and Part.Parent then
+        Part.Parent = nil
     end
 
     local Effect = AcrylicBlur.DepthOfField
     if Effect and Effect.Parent then
         Effect.Enabled = false
     end
+
+    RestoreForeignDepthOfField()
 end
 
 local function DestroyAcrylicBlur()
@@ -4699,10 +4760,10 @@ local function DestroyAcrylicBlur()
         AcrylicBlur.Connection = nil
     end
 
-    for Index, Wedge in AcrylicBlur.Parts do
-        Wedge:Destroy()
-        AcrylicBlur.Parts[Index] = nil
-        AcrylicBlur.Meshes[Index] = nil
+    local Part = AcrylicBlur.Part
+    if Part then
+        Part:Destroy()
+        AcrylicBlur.Part = nil
     end
 
     local Effect = AcrylicBlur.DepthOfField
@@ -4711,105 +4772,11 @@ local function DestroyAcrylicBlur()
         Effect:Destroy()
     end
 
+    RestoreForeignDepthOfField()
+
     AcrylicBlur.DepthOfField = nil
     AcrylicBlur.Target = nil
-    AcrylicBlur.LastSignature = nil
-    AcrylicBlur.Hidden = true
-end
-
-local function EnsureAcrylicWedge(Camera: Instance, Index: number): (BasePart, SpecialMesh)
-    local Wedge = AcrylicBlur.Parts[Index]
-    local Mesh = AcrylicBlur.Meshes[Index]
-
-    if not Wedge then
-        Wedge = Instance.new("Part")
-        Wedge.Name = "AstralBlur"
-        Wedge.FormFactor = Enum.FormFactor.Custom
-        Wedge.TopSurface = Enum.SurfaceType.Smooth
-        Wedge.BottomSurface = Enum.SurfaceType.Smooth
-        Wedge.Anchored = true
-        Wedge.CanCollide = false
-        Wedge.CanTouch = false
-        Wedge.CanQuery = false
-        Wedge.CastShadow = false
-        Wedge.Material = Enum.Material.Glass
-        Wedge.Transparency = 0.98
-        Wedge.Color = Color3.fromRGB(255, 255, 255)
-        Wedge.Size = Vector3.new(ACRYLIC_BLUR_WEDGE_SIZE, ACRYLIC_BLUR_WEDGE_SIZE, ACRYLIC_BLUR_WEDGE_SIZE)
-        Wedge:SetAttribute("AstralBlur", true)
-
-        Mesh = Instance.new("SpecialMesh")
-        Mesh.MeshType = Enum.MeshType.Wedge
-        Mesh.Name = "AstralBlurWedge"
-        Mesh.Parent = Wedge
-
-        AcrylicBlur.Parts[Index] = Wedge
-        AcrylicBlur.Meshes[Index] = Mesh
-    end
-
-    if Wedge.Parent ~= Camera then
-        Wedge.Parent = Camera
-    end
-
-    return Wedge, Mesh :: SpecialMesh
-end
-
---// Fits two wedge parts to one triangle of the screen quad (same construction
---// MacLib uses: each triangle is split into two right wedges along its longest
---// edge). Returns the next free part index. \\--
-local function DrawAcrylicTriangle(Camera: Instance, PartIndex: number, V1: Vector3, V2: Vector3, V3: Vector3): number
-    local s1 = (V1 - V2).Magnitude
-    local s2 = (V2 - V3).Magnitude
-    local s3 = (V3 - V1).Magnitude
-    local Smax = math.max(s1, s2, s3)
-    if Smax < 0.0001 then
-        return PartIndex
-    end
-
-    local A, B, C
-    if s1 == Smax then
-        A, B, C = V1, V2, V3
-    elseif s2 == Smax then
-        A, B, C = V2, V3, V1
-    else
-        A, B, C = V3, V1, V2
-    end
-
-    local AB = (A - B).Magnitude
-    local Para = ((B - A).X * (C - A).X + (B - A).Y * (C - A).Y + (B - A).Z * (C - A).Z) / AB
-    local Perp = math.sqrt(math.max((C - A).Magnitude * (C - A).Magnitude - Para * Para, 0))
-    local DifPara = AB - Para
-
-    local St = CFrame.new(B, A)
-    local ZA = CFrame.Angles(math.pi / 2, 0, 0)
-
-    local TopLook = (St * ZA).LookVector
-    local MidPoint = A + CFrame.new(A, B).LookVector * Para
-    local NeededLook = CFrame.new(MidPoint, C).LookVector
-    local Dot = math.clamp(TopLook:Dot(NeededLook), -1, 1)
-    local Angle = math.acos(Dot)
-
-    local CF0 = St * CFrame.Angles(0, 0, Angle)
-    if ((CF0 * ZA).LookVector - NeededLook).Magnitude > 0.01 then
-        CF0 = CF0 * CFrame.Angles(0, 0, -2 * Angle)
-    end
-    CF0 = CF0 * CFrame.new(0, Perp / 2, -(DifPara + Para / 2))
-
-    local CF1 = St * CFrame.Angles(0, 0, Angle) * CFrame.Angles(0, math.pi, 0)
-    if ((CF1 * ZA).LookVector - NeededLook).Magnitude > 0.01 then
-        CF1 = CF1 * CFrame.Angles(0, 0, 2 * Angle)
-    end
-    CF1 = CF1 * CFrame.new(0, Perp / 2, DifPara / 2)
-
-    local Wedge0, Mesh0 = EnsureAcrylicWedge(Camera, PartIndex)
-    Mesh0.Scale = Vector3.new(0, Perp / ACRYLIC_BLUR_WEDGE_SIZE, Para / ACRYLIC_BLUR_WEDGE_SIZE)
-    Wedge0.CFrame = CF0
-
-    local Wedge1, Mesh1 = EnsureAcrylicWedge(Camera, PartIndex + 1)
-    Mesh1.Scale = Vector3.new(0, Perp / ACRYLIC_BLUR_WEDGE_SIZE, DifPara / ACRYLIC_BLUR_WEDGE_SIZE)
-    Wedge1.CFrame = CF1
-
-    return PartIndex + 2
+    AcrylicBlur.Shown = false
 end
 
 local function UpdateAcrylicBlur()
@@ -4817,7 +4784,7 @@ local function UpdateAcrylicBlur()
     local Camera = workspace.CurrentCamera
 
     --// A fully opaque window has nothing to show the blur through: skip the
-    --// DOF + glass parts entirely until transparency is raised. \\--
+    --// DOF + glass part entirely until transparency is raised. \--
     if not AcrylicBlur.Enabled or not Target or not Target.Parent or not Camera
         or not IsAcrylicTargetVisible(Target)
         or (Library.WindowTransparency or 0) <= 0.001
@@ -4828,50 +4795,49 @@ local function UpdateAcrylicBlur()
 
     local Position = Target.AbsolutePosition
     local Size = Target.AbsoluteSize
-    if Size.X < 4 or Size.Y < 4 then
-        HideAcrylicBlur()
-        return
-    end
-
     local Viewport = Camera.ViewportSize
-    local CameraCFrame = Camera.CFrame
-    local Signature = AcrylicBlur.LastSignature
-    if not AcrylicBlur.Hidden and Signature
-        and Signature[1] == CameraCFrame
-        and Signature[2] == Viewport
-        and Signature[3] == Position
-        and Signature[4] == Size
-        and Signature[5] == Camera
-    then
-        return
-    end
-
-    local Depth = ACRYLIC_BLUR_DEPTH
-    local Success, TL, TR, BL, BR = pcall(function()
-        return Camera:ScreenPointToRay(Position.X, Position.Y, Depth).Origin,
-            Camera:ScreenPointToRay(Position.X + Size.X, Position.Y, Depth).Origin,
-            Camera:ScreenPointToRay(Position.X, Position.Y + Size.Y, Depth).Origin,
-            Camera:ScreenPointToRay(Position.X + Size.X, Position.Y + Size.Y, Depth).Origin
-    end)
-
-    if not Success or not TL or TL.X ~= TL.X then
+    if Size.X < 4 or Size.Y < 4 or Viewport.X < 1 or Viewport.Y < 1 then
         HideAcrylicBlur()
         return
     end
 
-    AcrylicBlur.LastSignature = { CameraCFrame, Viewport, Position, Size, Camera }
-    AcrylicBlur.Hidden = false
+    local Distance = ACRYLIC_BLUR_DISTANCE
+    local TanV = math.tan(math.rad(Camera.FieldOfView) * 0.5)
+    local TanH = TanV * (Viewport.X / Viewport.Y)
 
-    local Effect = AcquireAcrylicDepthOfField()
-    Effect.Enabled = true
+    --// Window rectangle in normalised device coordinates (-1..1, +Y down).
+    local CenterX = ((Position.X + Size.X * 0.5) / Viewport.X) * 2 - 1
+    local CenterY = ((Position.Y + Size.Y * 0.5) / Viewport.Y) * 2 - 1
+    local HalfWidth = (Size.X / Viewport.X) * TanH * Distance
+    local HalfHeight = (Size.Y / Viewport.Y) * TanV * Distance
 
-    local NextIndex = DrawAcrylicTriangle(Camera, 1, TL, TR, BL)
-    DrawAcrylicTriangle(Camera, NextIndex, BL, TR, BR)
+    --// A rectangle on the plane z = -Distance that is parallel to the image
+    --// plane projects to exactly the window rectangle, whatever the camera does. \--
+    local LocalPosition = Vector3.new(CenterX * TanH * Distance, -CenterY * TanV * Distance, -Distance)
+    local WorldCFrame = Camera.CFrame * CFrame.new(LocalPosition)
+    if WorldCFrame.X ~= WorldCFrame.X or HalfWidth ~= HalfWidth or HalfHeight ~= HalfHeight then
+        HideAcrylicBlur()
+        return
+    end
+
+    local Part = EnsureAcrylicPart()
+    if Part.Parent ~= Camera then
+        Part.Parent = Camera
+    end
+
+    Part.Size = Vector3.new(HalfWidth * 2, HalfHeight * 2, ACRYLIC_BLUR_THICKNESS)
+    Part.CFrame = WorldCFrame
+
+    if not AcrylicBlur.Shown then
+        AcrylicBlur.Shown = true
+        local Effect = AcquireAcrylicDepthOfField()
+        SuspendForeignDepthOfField(Effect)
+        Effect.Enabled = true
+    end
 end
 
 function Library:SetAcrylicBlurTarget(Frame: GuiObject?)
     AcrylicBlur.Target = Frame
-    AcrylicBlur.LastSignature = nil
 
     if Frame ~= nil and AcrylicBlur.Enabled then
         if not AcrylicBlur.Connection then
@@ -4896,7 +4862,6 @@ function Library:SetAcrylicBlurState(State: boolean)
         if AcrylicBlur.Target and not AcrylicBlur.Connection then
             AcrylicBlur.Connection = RunService.RenderStepped:Connect(UpdateAcrylicBlur)
         end
-        AcrylicBlur.LastSignature = nil
         UpdateAcrylicBlur()
     else
         HideAcrylicBlur()
