@@ -57,7 +57,7 @@ local Window = Library:CreateWindow({
     EnableSidebarResize = true,
     SidebarCompacted  = false,
     TabButtonsStyle   = { Gap = 2, Indicator = true },
-    Transparency      = 0.30, -- lets the acrylic blur show through the window (higher = more frosted glass)
+    Transparency      = 0.30, -- transparency when acrylic blur is off (blur on keeps a 40% frosted floor)
     AcrylicBlur       = true, -- MacLib-style glass blur of the 3D scene behind the window
     Gradient          = true,
     GradientRotation  = 45,

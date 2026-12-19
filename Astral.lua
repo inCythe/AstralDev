@@ -1762,6 +1762,7 @@ Library.GradientTransparency = 0.70 --// default ImageTransparency of the gradie
 Library.HighlightEdgeEnabled = true
 Library.GradientTextureTransparency = 0.70 --// default ImageTransparency of Gradient.png
 Library.AcrylicBlurEnabled = true --// MacLib-style glass blur of the 3D scene behind the window
+Library.AcrylicBlurTranslucency = 0.40 --// minimum surface transparency used while the acrylic blur is on (frosted glass floor)
 Library.StyleTargets = setmetatable({}, { __mode = "k" }) --// Instance -> "main" | "chrome" | "panel" | "control" | "solid"
 Library.StyleBase = setmetatable({}, { __mode = "k" }) --// Instance -> original BackgroundTransparency
 Library.StylePending = {}
@@ -1817,7 +1818,17 @@ function Library:GetSurfaceAlpha(Role: string?): number
     if Offset == nil then
         Offset = 0
     end
-    return math.clamp(Library.WindowTransparency + Offset, 0, 0.95)
+
+    --// The acrylic blur only shows through translucent surfaces, so while the
+    --// blur is active the window keeps a frosted-glass translucency floor (the
+    --// Transparency slider still raises it further up to 0.85). With the blur
+    --// off this floor is ignored and alpha is exactly WindowTransparency. \\--
+    local Base = Library.WindowTransparency
+    if Library.AcrylicBlurEnabled and Library.GetAcrylicBlurState and Library:GetAcrylicBlurState() then
+        Base = math.max(Base, Library.AcrylicBlurTranslucency or 0.40)
+    end
+
+    return math.clamp(Base + Offset, 0, 0.95)
 end
 
 --// Frames whose descendants follow the window style: the main window plus every overlay
@@ -4236,7 +4247,7 @@ local function New(ClassName: string, Properties: { [string]: any }): any
     FillInstance(Properties, inst)
 
     --// Inherit the parent's ZIndex for GuiObjects only. The old pcall-per-instance
-    --// form threw on every non-GuiObject (UICorner, UIStroke, UIListLayout, ...) \--
+    --// form threw on every non-GuiObject (UICorner, UIStroke, UIListLayout, ...) \\--
     local Parent = Properties["Parent"]
     if Parent ~= nil and Properties["ZIndex"] == nil and inst:IsA("GuiObject") then
         if typeof(Parent) == "Instance" and Parent:IsA("GuiObject") then
@@ -4616,7 +4627,7 @@ end
 --// DOF near field, so the 3D scene behind the window renders blurred through the
 --// UI. One camera-aligned quad replaces MacLib's four wedge parts, and the quad
 --// is recomputed every RenderStepped from the live camera CFrame/FOV, so it never
---// drifts when the camera moves. \--
+--// drifts when the camera moves. \\--
 
 local ACRYLIC_BLUR_DISTANCE = 0.8
 local ACRYLIC_BLUR_THICKNESS = 0.02
@@ -4675,7 +4686,7 @@ local function AcquireAcrylicDepthOfField(): DepthOfFieldEffect
 end
 
 --// Only one DepthOfFieldEffect drives the post effect, so any DOF the game has
---// enabled is parked while the blur is visible and restored when it hides. \--
+--// enabled is parked while the blur is visible and restored when it hides. \\--
 local function SuspendForeignDepthOfField(Own: DepthOfFieldEffect)
     local Suspended = AcrylicBlur.SuspendedEffects
     local function Consider(Child: Instance)
@@ -4783,11 +4794,8 @@ local function UpdateAcrylicBlur()
     local Target = AcrylicBlur.Target
     local Camera = workspace.CurrentCamera
 
-    --// A fully opaque window has nothing to show the blur through: skip the
-    --// DOF + glass part entirely until transparency is raised. \--
     if not AcrylicBlur.Enabled or not Target or not Target.Parent or not Camera
         or not IsAcrylicTargetVisible(Target)
-        or (Library.WindowTransparency or 0) <= 0.001
     then
         HideAcrylicBlur()
         return
@@ -4812,7 +4820,7 @@ local function UpdateAcrylicBlur()
     local HalfHeight = (Size.Y / Viewport.Y) * TanV * Distance
 
     --// A rectangle on the plane z = -Distance that is parallel to the image
-    --// plane projects to exactly the window rectangle, whatever the camera does. \--
+    --// plane projects to exactly the window rectangle, whatever the camera does. \\--
     local LocalPosition = Vector3.new(CenterX * TanH * Distance, -CenterY * TanV * Distance, -Distance)
     local WorldCFrame = Camera.CFrame * CFrame.new(LocalPosition)
     if WorldCFrame.X ~= WorldCFrame.X or HalfWidth ~= HalfWidth or HalfHeight ~= HalfHeight then
@@ -4857,6 +4865,10 @@ function Library:SetAcrylicBlurState(State: boolean)
     State = State == true
     AcrylicBlur.Enabled = State
     Library.AcrylicBlurEnabled = State
+    --// The frosted translucency floor follows the blur state, so refresh styles. \\--
+    if Library.UpdateWindowStyle then
+        Library:UpdateWindowStyle()
+    end
 
     if State then
         if AcrylicBlur.Target and not AcrylicBlur.Connection then
