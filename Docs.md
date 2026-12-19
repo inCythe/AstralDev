@@ -150,7 +150,8 @@ The root `Library` table contains global state and utility methods.
 | `Library.AutoDPIScale` | boolean | `true` | Whether the UI scale follows the screen size automatically. While on, the window is capped to fit the viewport with 5% margins on each side |
 | `Library.ShowToggleFrameInKeybinds` | boolean | `true` | Show the toggle checkbox in the keybind list |
 | `Library.HighlightSearchResults` | boolean | `true` | Tint the matching substring of search results with the accent colour |
-| `Library.WaitForIconsOnLoad` | boolean | `true` | Wait for icons to load before creating windows/loading screens |
+| `Library.AcrylicBlurEnabled` | boolean | `true` | MacLib-style glass blur of the 3D scene behind the window (toggle with `Library:SetAcrylicBlurState`) |
+| `Library.WaitForIconsOnLoad` | boolean | `true` | Kept for compatibility; icons are embedded so this returns immediately |
 | `Library.Animations` | table | all `false` | `ToggleWindow` (window fade) and `TabSwitch` (swipe transition) animations; see `Window:SetAnimations` |
 | `Library.TabTransitionInfo` | TweenInfo | `0.22s Quad Out` | Timing for the tab-switch swipe |
 | `Library.TabSwipeOffset` | number | `26` | Swipe distance in pixels for tab transitions |
@@ -197,6 +198,7 @@ local Window = Library:CreateWindow({
     GradientRotation = 45,
     GradientTransparency = 0.2,    -- 0 = solid gradient, 1 = invisible gradient overlay
     HighlightEdge = true,          -- accent-tinted edge highlight around the window
+    AcrylicBlur  = true,           -- MacLib-style glass blur of the 3D scene behind the window (nil = Library default)
     Icon         = nil,
     IconSize     = UDim2.fromOffset(30, 30),
     Size         = UDim2.fromOffset(720, 600),
@@ -318,6 +320,8 @@ Window:SetTransparency(Value: number)           -- 0 to 0.85
 Window:SetGradient(Enabled: boolean)
 Window:SetGradientTransparency(Value: number)   -- 0 (solid) to 1 (invisible)
 Window:SetHighlightEdge(Enabled: boolean)
+Window:SetAcrylicBlurState(State: boolean)      -- acrylic blur behind the window
+Window:GetAcrylicBlurState()                      -- boolean
 Window:SetCornerRadius(Radius: number)
 Window:SetAlwaysOnTop(Enabled: boolean)
 Window:SetSnapping(Enabled: boolean, Distance: number?, Margin: number?, AvoidCoreGui: boolean?)
@@ -2695,7 +2699,7 @@ Library.ImageManager.DownloadAsset("astral_logo")
 | 1 | Asset Name | string | nil |
 | 2 | Force Redownload | boolean? | nil |
 
-> **Icon Loading:** the library automatically loads Lucide icons from the remote source on startup and caches them locally in `Astral/cache/LucideIcons.lua`. By default, `Library:CreateWindow()` and `Library:CreateLoading()` will wait up to 10 seconds for icons to load before proceeding. Disable this via `Library.WaitForIconsOnLoad = false`, or manually wait with `Library:WaitForIcons()`.
+> **Icon Loading:** the full Lucide icon map (1,715 ids) is embedded directly in `Astral.lua` (a copy of `LucideIcons.lua`), so icons are available synchronously at load with **no HTTP request, no cache file and no window-creation wait**. `Library:WaitForIcons()` still exists for compatibility and returns immediately. Use `Library:SetIconModule(module)` to override the map, or edit the embedded table / regenerate it from `LucideIcons.lua`.
 
 ---
 
@@ -3189,12 +3193,19 @@ Library:SetGradientTransparency(0.7)    -- 0 = solid wash, 1 = invisible (defaul
 Library:SetHighlightEdge(false)
 Library:SetGradientColor(Color3.fromHex("1b2540"))   -- nil = derived from the theme
 Library:SetGradientRotation(45)          -- degrees
+Library:SetAcrylicBlurState(true)        -- acrylic blur behind the window (default on)
+Library:GetAcrylicBlurState()
 
 Window:SetTransparency(0.2)
 Window:SetGradient(true)
 Window:SetGradientTransparency(0.7)
 Window:SetHighlightEdge(true)
+Window:SetAcrylicBlurState(true)
 ```
+
+#### Acrylic Blur
+
+When `AcrylicBlur` is on (default, same technique as MacLib), Astral creates a tagged `DepthOfFieldEffect` in `Lighting` and fits four near-invisible Glass-material wedge parts to the window's screen rectangle every frame the camera, viewport or window rect actually changes. The 3D scene behind the window is blurred/refracted through the glass, giving a native acrylic backdrop without any external assets. The blur is most visible when `Transparency` is above 0 (the window has to let the blurred scene through). The wedge parts and the effect are removed on `Library:Unload()`. Controls: the **UI blur (acrylic)** toggle in the theme section, `Library:SetAcrylicBlurState(bool)`, `Window:SetAcrylicBlurState(bool)`, or `AcrylicBlur = false` in `CreateWindow`.
 
 The gradient and transparency cover the whole UI: the window, tab pages, sections, every control (including search boxes and inputs) and every overlay (draggable menus and labels, notifications, context menus, popped-out sections). Overlays get their own gradient and are fully opaque until you raise the transparency. Controls always let a little of the gradient show through while gradients are on.
 

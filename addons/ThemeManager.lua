@@ -826,6 +826,14 @@ do
             end,
         })
 
+        groupbox:AddToggle("ThemeManager_AcrylicBlur", {
+            Text = "UI blur (acrylic)",
+            Default = self.Library:GetAcrylicBlurState(),
+            Callback = function(Value)
+                self.Library:SetAcrylicBlurState(Value)
+            end,
+        })
+
         local ThemesArray = {}
         for Name, Theme in pairs(self.BuiltInThemes) do
             table.insert(ThemesArray, Name)
